@@ -67,6 +67,28 @@ class Checks(Base):
             with self.subTest(bad):
                 self.assertFalse(le.run_check(bad)[0])
 
+    def test_one_odd_check_never_ends_the_run(self):
+        for odd in (self.check(pattern="a{4294967296}"), {"type": "cmd", "argv": ["\0"]},
+                    {"type": "cmd", "argv": ["{py}", ""]}, {"type": "cmd", "argv": ["{py}"], "stdout_regex": 5}):
+            with self.subTest(odd):
+                self.assertFalse(le.run_check(odd)[0])
+                self.assertTrue(le.shape_error(odd))
+        self.assertIn("bad pattern", le.run_check(self.check(pattern="a{4294967296}"))[1])
+        real = le._run
+        le._run = lambda check: 1 / 0
+        try:
+            self.assertIn("ZeroDivisionError", le.run_check(self.check())[1])
+        finally:
+            le._run = real
+
+    def test_a_command_that_hangs_is_stopped(self):
+        real, le.TIMEOUT_S = le.TIMEOUT_S, 1
+        try:
+            ok, why = le.run_check({"type": "cmd", "argv": ["{py}", "-c", "import time; time.sleep(30)"]})
+        finally:
+            le.TIMEOUT_S = real
+        self.assertEqual((ok, why), (False, "did not run: TimeoutExpired"))
+
     def test_cmd(self):
         ok = {"type": "cmd", "argv": ["{py}", "-c", "print('all OK')"], "stdout_regex": "OK"}
         self.assertTrue(le.run_check(ok)[0])
@@ -138,6 +160,54 @@ class Verdicts(Base):
             with self.subTest(text):
                 self.write(self.base, text)
                 self.assertEqual(self.run_()[0], 2)
+
+    def test_a_check_that_can_never_run_is_broken_input(self):
+        for check in ({"type": "magic"}, self.check(expect="nomatch"), self.check(pattern="("),
+                      {"type": "cmd", "argv": "python"}, {"type": "cmd", "argv": ["x"], "expect_rc": "0"}):
+            with self.subTest(check):
+                self.write(self.cases, json.dumps({"id": "a", "check": check}) + "\n")
+                rc, out = self.run_()
+                self.assertEqual(rc, 2, out)
+                self.assertNotIn("Traceback", out)
+                self.assertEqual(quiet(["add", "--id", "b", "--lesson", "y", "--allow-failing", "--check",
+                                        json.dumps(check)] + self.files)[0], 2)
+
+    def test_report_never_overwrites_the_baseline_or_the_cases(self):
+        self.add()
+        self.run_("--save-baseline")
+        self.write(self.note, "Mondays.\n")
+        for target in (self.base, self.cases):
+            with self.subTest(target), open(target, "rb") as fh:
+                before = fh.read()
+                self.assertEqual(self.run_("--report", target)[0], 2)
+                fh.seek(0)
+                self.assertEqual(fh.read(), before)
+        self.assertEqual(quiet(["run", "--baseline", self.cases] + self.files)[0], 2)
+
+    def test_a_file_that_cannot_be_written_is_a_bad_call_not_a_regression(self):
+        self.add()
+        nowhere = os.path.join(os.path.dirname(self.note), "no-such-folder", "x")
+        for extra in (("--report", nowhere), ("--save-baseline", "--baseline", nowhere)):
+            with self.subTest(extra):
+                rc, out = quiet(["run", "--baseline", self.base] + self.files + list(extra))
+                self.assertEqual(rc, 2, out)
+                self.assertNotIn("Traceback", out)
+        rc, out = quiet(["add", "--id", "x", "--lesson", "y", "--cases", nowhere, "--check", json.dumps(self.check())])
+        self.assertEqual(rc, 2, out)
+        folder = os.path.join(os.path.dirname(self.note), "a-folder")       # the temp file opens, the swap fails
+        os.mkdir(folder)
+        self.assertEqual(quiet(["run", "--baseline", self.base, "--report", folder] + self.files)[0], 2)
+        self.assertFalse([n for n in os.listdir(os.path.dirname(self.note)) if ".tmp-" in n])
+
+    def test_text_that_is_not_utf8_never_reaches_the_file(self):
+        rc, out = quiet(["add", "--id", "a\udcff", "--lesson", "y", "--check", json.dumps(self.check())] + self.files)
+        self.assertEqual((rc, os.path.exists(self.cases)), (2, False), out)
+        self.write(self.cases, '{"id": "s\\ud800", "check": %s}\n' % json.dumps(self.check()))
+        self.assertEqual(self.run_()[0], 2)
+        self.write(self.cases, "[" * 200000 + "\n")
+        rc, out = self.run_()
+        self.assertEqual(rc, 2, out[-300:])
+        self.assertNotIn("Traceback", out)
 
     def test_report(self):
         self.add()

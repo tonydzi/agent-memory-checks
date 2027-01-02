@@ -21,6 +21,7 @@ yet), unless --allow-failing: then it is stored as a known hole with status "ope
 Verdicts of run: SAME, NEW, IMPROVED (was failing, passes), REGRESSION (was passing or was added
 as passing, fails now; or a passing case disappeared), MISSING (a known hole disappeared).
 Exit 0 = no regression, 1 = REGRESSION or MISSING, 2 = bad call, broken cases file or baseline.
+A check that can never run (unknown type, bad pattern, wrong field) is broken input: exit 2.
 
 What it does not do: it does not invent checks and does not fix anything. A check proves only
 what it looks at: a pattern in a file says the words are there, not that they are obeyed.
@@ -35,6 +36,36 @@ import subprocess
 import sys
 
 TIMEOUT_S = 60
+
+
+def shape_error(check):
+    """Why this check can never run, or None. A misspelt check is broken input, not a failed lesson."""
+    if not isinstance(check, dict):
+        return "the check is not an object"
+    kind = check.get("type")
+    if kind == "file_regex":
+        if not isinstance(check.get("path"), str) or not isinstance(check.get("pattern"), str) or not check["pattern"]:
+            return "file_regex needs a text path and a non-empty text pattern"     # an empty pattern matches any file
+        if check.get("expect", "match") not in ("match", "no_match"):               # a typo must not flip the check
+            return "unknown expect %r" % (check.get("expect"),)
+        try:
+            re.compile(check["pattern"])
+        except (re.error, OverflowError, RecursionError) as exc:
+            return "bad pattern: %s" % exc
+        return None
+    if kind == "cmd":
+        argv, rx, want = check.get("argv"), check.get("stdout_regex"), check.get("expect_rc", 0)
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a and "\0" not in a for a in argv):
+            return "argv must be a non-empty list of non-empty strings"             # a string would be cut into letters
+        if isinstance(want, bool) or not isinstance(want, int):
+            return "expect_rc must be a number"
+        if rx is not None:
+            try:
+                re.compile(rx) if isinstance(rx, str) else re.compile(None)
+            except (re.error, OverflowError, RecursionError, TypeError) as exc:
+                return "bad stdout_regex: %s" % exc
+        return None
+    return "unknown check type %r, use file_regex or cmd" % (kind,)
 
 
 def load_cases(path):
@@ -52,10 +83,16 @@ def load_cases(path):
                 continue
             try:
                 c = json.loads(line)
-            except ValueError as exc:
-                raise ValueError("%s:%d: not JSON (%s)" % (path, n, exc))
+            except (ValueError, RecursionError) as exc:     # a line of 200000 brackets is not JSON either
+                raise ValueError("%s:%d: not JSON (%s)" % (path, n, type(exc).__name__ if isinstance(exc, RecursionError) else exc))
             if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"] or not isinstance(c.get("check"), dict):
                 raise ValueError("%s:%d: a case needs a text id and a check object" % (path, n))
+            if shape_error(c["check"]):
+                raise ValueError("%s:%d: case %s: %s" % (path, n, c["id"], shape_error(c["check"])))
+            try:
+                c["id"].encode("utf-8")
+            except UnicodeError:
+                raise ValueError("%s:%d: the id is not valid text" % (path, n))
             if any(x["id"] == c["id"] for x in cases):
                 raise ValueError("%s:%d: id %s is used twice" % (path, n, c["id"]))
             cases.append(c)
@@ -64,8 +101,17 @@ def load_cases(path):
 
 def run_check(check):
     """(passed, short reason) for one check. Never raises: a run must reach its end and show every hole."""
-    if not isinstance(check, dict):
-        return False, "the check is not an object"
+    bad = shape_error(check)
+    if bad:
+        return False, bad
+    try:
+        return _run(check)
+    except Exception as exc:  # noqa: BLE001  one odd case must not end the run for the others
+        return False, "%s: %s" % (type(exc).__name__, exc)
+
+
+def _run(check):
+    """The check itself, after shape_error said it can run."""
     kind = check.get("type")
     if kind == "file_regex":
         path, pattern, expect = check.get("path"), check.get("pattern"), check.get("expect", "match")
@@ -130,13 +176,21 @@ def compare(current, baseline, enforced=()):
 def _write(path, text):
     """Atomic text write, so a killed run cannot leave half a baseline."""
     tmp = "%s.tmp-%d" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):             # a failed write leaves no half file behind
+            os.remove(tmp)
 
 
 def cmd_run(a):
     """Run every case, print one line per case, optionally save the baseline and a report."""
+    paths = [os.path.abspath(p) for p in (a.cases, a.baseline, a.report) if p]
+    if len(set(os.path.normcase(os.path.realpath(p)) for p in paths)) < len(paths):
+        print("--cases, --baseline and --report must be three different files", file=sys.stderr)
+        return 2            # a report written over the baseline would destroy what protects the lessons
     if a.strict:        # for a scheduled run: a lost file must not look like "0 cases, all fine"
         gone = [p for p in (a.cases, a.baseline) if not os.path.isfile(p)]
         if gone:
@@ -165,14 +219,18 @@ def cmd_run(a):
         len(cases), sum(current.values()), len(cases) - sum(current.values()), len(bad), "yes" if baseline else "no")
     print("\n".join(lines + [total]))
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if a.save_baseline and bad and not a.force_baseline:
-        # A baseline saved over a regression would hide it: the next run would call it SAME.
-        print("baseline NOT saved: fix the regressions or add --force-baseline")
-    elif a.save_baseline:
-        _write(a.baseline, json.dumps({"saved": now, "results": current}, indent=1, sort_keys=True) + "\n")
-        print("baseline saved: %s" % a.baseline)
-    if a.report:
-        _write(a.report, "# lesson_eval report\n\nupdated: %s\n\n%s\n\n%s\n" % (now, total, "\n".join("- " + x for x in lines)))
+    try:
+        if a.save_baseline and bad and not a.force_baseline:
+            # A baseline saved over a regression would hide it: the next run would call it SAME.
+            print("baseline NOT saved: fix the regressions or add --force-baseline")
+        elif a.save_baseline:
+            _write(a.baseline, json.dumps({"saved": now, "results": current}, indent=1, sort_keys=True) + "\n")
+            print("baseline saved: %s" % a.baseline)
+        if a.report:
+            _write(a.report, "# lesson_eval report\n\nupdated: %s\n\n%s\n\n%s\n" % (now, total, "\n".join("- " + x for x in lines)))
+    except (OSError, UnicodeError) as exc:      # a missing folder must not look like a regression (exit 1)
+        print("cannot write: %s" % exc, file=sys.stderr)
+        return 2
     return 1 if bad else 0
 
 
@@ -181,11 +239,11 @@ def cmd_add(a):
     try:
         check = json.loads(a.check)
         cases = load_cases(a.cases)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print("bad input: %s" % exc, file=sys.stderr)
         return 2
-    if not isinstance(check, dict) or not a.id.strip() or not a.lesson.strip():
-        print("bad input: --check is a JSON object, --id and --lesson are not empty", file=sys.stderr)
+    if shape_error(check) or not a.id.strip() or not a.lesson.strip():
+        print("bad input: %s" % (shape_error(check) or "--id and --lesson must not be empty"), file=sys.stderr)
         return 2
     if any(c["id"] == a.id for c in cases):
         print("bad input: id %s already exists" % a.id, file=sys.stderr)
@@ -196,12 +254,17 @@ def cmd_add(a):
         return 1
     case = {"id": a.id, "lesson": a.lesson, "check": check, "status": "enforced" if ok else "open",
             "added": datetime.date.today().isoformat()}
-    with open(a.cases, "a+b") as fh:            # a last line without its end must not be glued to ours
-        fh.seek(0, os.SEEK_END)
-        if fh.tell():
-            fh.seek(-1, os.SEEK_END)
-            fh.write(b"" if fh.read(1) == b"\n" else b"\n")
-        fh.write((json.dumps(case, ensure_ascii=False) + "\n").encode("utf-8"))
+    try:
+        line = (json.dumps(case, ensure_ascii=False) + "\n").encode("utf-8")   # before the file is touched
+        with open(a.cases, "a+b") as fh:        # a last line without its end must not be glued to ours
+            fh.seek(0, os.SEEK_END)
+            if fh.tell():
+                fh.seek(-1, os.SEEK_END)
+                fh.write(b"" if fh.read(1) == b"\n" else b"\n")
+            fh.write(line)
+    except (OSError, UnicodeError) as exc:
+        print("bad input: cannot store the case: %s" % exc, file=sys.stderr)
+        return 2
     print("stored %s as %s (%s)" % (a.id, case["status"], why))
     return 0
 

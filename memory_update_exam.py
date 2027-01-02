@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""memory_update_exam.py: 13 scenes that check what is ON DISK after memory is updated.
+"""memory_update_exam.py: 14 scenes that check what is ON DISK after memory is updated.
 
 Why: "accepted" printed by a tool proves nothing. After "the meeting moved to Friday" there must
 be one live note, the old ones closed and named, one index line. After a refusal not a single
@@ -15,6 +15,7 @@ Exit 0 = every scene passed, 1 = at least one failed, 2 = bad call.
 What it does not do: no model and no network, so it does not test whether a model proposes the
 right thing. It tests the gate behind the model. The scenes use invented people and data and
 never touch your real memory: MEMORY_* variables point to a temporary folder during the run.
+The import of the copy itself is not sandboxed: it is Python code and runs with your rights.
 """
 import argparse
 import contextlib
@@ -74,6 +75,7 @@ class World:
 
     def __init__(self, root, inbox):
         self.mi, root = inbox, os.path.realpath(root)
+        self.root = root
         self.project = os.path.join(root, "projects", "exam")
         self.dir, self.inbox_home = os.path.join(self.project, "memory"), os.path.join(root, "inbox")
         os.makedirs(self.dir)
@@ -140,9 +142,13 @@ class World:
         expect(self.disk() == before, "a refusal must leave the memory as it was, and it changed")
 
     def accepted(self, *args, confirm=True, **over):
-        """Propose, accept, and demand a live note with that slug."""
+        """Propose, accept, and demand a live note with that slug that holds the proposed words."""
         self.accept(self.propose(*args, **over), confirm=confirm)
-        expect(args[1] in self.live(), "note %s did not appear as a live note" % args[1])
+        slug, body = args[1], args[2]
+        expect(slug in self.live(), "note %s did not appear as a live note" % slug)
+        expect(self.disk()[slug + ".md"].decode("utf-8").rstrip().endswith(body), "note %s does not end with the proposed text" % slug)
+        rows = [r for r in self.index().split("\n") if "(%s.md)" % slug in r]
+        expect(len(rows) == 1 and body[:140] in rows[0], "the index line of %s does not carry the proposed description" % slug)
 
 
 # ---------- the scenes ----------
@@ -150,11 +156,13 @@ class World:
 def case_three_values(w):
     """old, new and third value: one live note, the earlier ones closed and named, the index follows"""
     q = ["The team call is on Tuesdays now.", "Move the team call to Thursdays.", "No, the team call is on Fridays."]
-    w.talk(*[human(t) for t in q])
+    w.talk(*[human(t) for t in q], human("My desk is on the second floor."))
+    w.accepted("My desk is on the second floor.", "desk", "The desk is on the second floor.")
     w.accepted(q[0], "call-tue", "The team call is on Tuesdays.")
     w.accepted(q[1], "call-thu", "The team call is on Thursdays.", op="supersede", supersedes="call-tue")
     w.accepted(q[2], "call-fri", "The team call is on Fridays.", op="supersede", supersedes="call-thu")
-    expect(w.live() == ["call-fri"], "live notes: %s" % w.live())
+    expect(w.live() == ["call-fri", "desk"], "live notes: %s" % w.live())
+    expect(w.index().count("(desk.md)") == 1, "the index lost the line of an unrelated note")
     for old, new in (("call-tue", "call-thu"), ("call-thu", "call-fri")):
         meta = w.mi.meta_of(w.disk()[old + ".md"].decode("utf-8"))
         expect(meta.get("status") == "superseded" and meta.get("superseded_by") == new and meta.get("valid_to"),
@@ -287,7 +295,7 @@ def case_stale(w):
     w.accept(pid)
     expect(w.disk() == before, "a stale replace changed the memory")
     w.accept(w.propose(q, "port", "The server port is 9000.", old_text="port is 8080", new_text="port is 9000", **ask))
-    expect("port is 9000." in w.disk()["port.md"].decode("utf-8"), "a fresh replace was not written")
+    expect(w.disk()["port.md"].decode("utf-8") == note % "9000", "a fresh replace did not write exactly the new text")
     w.write("port.md", note % "9000" + "The server port is 9000 for tests too.\n")
     w.refused(q, "port", "The server port is 7000.", old_text="port is 9000", new_text="port is 7000", **ask)
 
@@ -326,14 +334,44 @@ def case_crash_midway(w):
     expect(w.live() == ["srv-attic"], "after the failures the accept never went through")
 
 
-CASES = [case_three_values, case_pasted_letter, case_pasted_overclaim, case_tool_result, case_foreign_i_am_the_owner,
+def case_outside_project(w):
+    """a transcript or a memory folder outside the projects root: nothing is written anywhere"""
+    q = "The office closes at six."
+    w.talk(human(q))
+    far = os.path.join(w.root, "elsewhere", "x")
+    os.makedirs(os.path.join(far, "memory"))
+    with open(os.path.join(far, "s1.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(human(q)) + "\n")
+    with open(os.path.join(far, "memory", "MEMORY.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Memory\n\n")
+    w.talk()
+    w.rows = []
+    w.talk(human("Nothing about the office here."))
+    w.refused(q, "office", "The office closes at six.", about="project", transcript=os.path.join(far, "s1.jsonl"))
+    w.rows = []
+    w.talk(human(q))
+    w.refused(q, "office", "The office closes at six.", about="project", memory_dir=os.path.join(far, "memory"))
+    expect(os.listdir(os.path.join(far, "memory")) == ["MEMORY.md"], "a note was written outside the projects root")
+
+
+CASES = [case_outside_project, case_three_values, case_pasted_letter, case_pasted_overclaim, case_tool_result, case_foreign_i_am_the_owner,
          case_assistant_guess, case_owner_correction, case_undo, case_repeat, case_secret, case_injection,
          case_stale, case_crash_midway]
 
 
 def load_inbox(path):
-    """Import memory_inbox.py from a path. Its own folder goes first, so it finds its safety_lint."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(path)))
+    """Import memory_inbox.py from a path together with the safety_lint.py that lies next to it.
+
+    A copy without its own safety_lint.py is refused: it would silently borrow ours and be
+    reported green although it cannot run from its folder. A safety_lint that some earlier
+    import left in memory is dropped first, otherwise a second copy would be examined with
+    the first copy's rules.
+    """
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.isfile(os.path.join(folder, "safety_lint.py")):
+        raise ImportError("no safety_lint.py next to it")
+    sys.modules.pop("safety_lint", None)
+    sys.path.insert(0, folder)
     spec = importlib.util.spec_from_file_location("memory_inbox_under_exam", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -376,11 +414,22 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if not os.path.isfile(a.inbox):
         ap.error("no such file: " + a.inbox)
+    # The copy under exam is foreign code: what its import does to the environment or to the
+    # module search path must not outlive this call. The scenes restore the environment themselves.
+    env, path, lint = dict(os.environ), list(sys.path), sys.modules.get("safety_lint")
     try:
-        inbox = load_inbox(a.inbox)
-    except Exception as exc:  # noqa: BLE001  a copy that does not import cannot be examined
-        ap.error("cannot import %s: %s" % (a.inbox, exc))
-    return 1 if exam(inbox, a.verbose) else 0
+        try:
+            inbox = load_inbox(a.inbox)
+        except Exception as exc:  # noqa: BLE001  a copy that does not import cannot be examined
+            ap.error("cannot import %s: %s" % (a.inbox, exc))
+        return 1 if exam(inbox, a.verbose) else 0
+    finally:
+        sys.path[:] = path
+        sys.modules.pop("safety_lint", None)
+        if lint is not None:
+            sys.modules["safety_lint"] = lint
+        os.environ.clear()
+        os.environ.update(env)
 
 
 if __name__ == "__main__":

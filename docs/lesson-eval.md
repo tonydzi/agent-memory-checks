@@ -51,7 +51,8 @@ Exit code 1. The known hole did not cause it, the lost fix did.
 3. Only passing before and failing now is a regression. A lesson that passed when it was added counts even before the first baseline.
 4. A case that disappears from the file is reported as `GONE` and fails the run. A lost cases file must not look like a clean night.
 5. A baseline is not saved over a regression unless you add `--force-baseline`. Otherwise the next run would call the break `SAME`.
-6. A broken line in the cases file stops the run with exit code 2 and the line number.
+6. A broken line in the cases file stops the run with exit code 2 and the line number. So does a check that can never run: an unknown type, a pattern that does not compile, a field of the wrong kind.
+7. `--cases`, `--baseline` and `--report` must be three different files. A report written over the baseline would erase what guards the lessons.
 
 ## Limits
 

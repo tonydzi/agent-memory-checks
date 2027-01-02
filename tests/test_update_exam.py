@@ -28,6 +28,25 @@ BREAKS = [
      "            alien = []\n            rec.pop(\"undo\", None)", "crash_midway"),
     ("memory_inbox.py", 'if p["about"] == "owner" and not mine:', "if False:", "tool_result"),
     ("memory_inbox.py", '        if not apply:\n            res["ok"] = True\n            return res\n', "", "undo"),
+    ("memory_inbox.py", "or not trusted_transcript(p[\"transcript\"]):", "or False:", "outside_project"),
+    ("memory_inbox.py", "or not is_memory_dir(folder):", "or False:", "outside_project"),
+    ("memory_inbox.py", 'p["body"].replace("\\r\\n", "\\n").strip(), ""])', '"GARBAGE", ""])', "three_values"),
+    ("memory_inbox.py", "    return text.replace(old, new)\n", "    return text.replace(old, new) + 'GARBAGE'\n", "stale"),
+]
+
+# Breaks that the exam does NOT see, with the reason. The number in the README comes from here.
+# When a new scene starts to catch one of them, this test turns red: move the line to BREAKS.
+SURVIVORS = [
+    ("memory_inbox.py", 'add("STALE" if op == "replace" else "BAD_NOTE", str(exc))', "pass",
+     "a second check at write time still refuses the stale replace"),
+    ("memory_inbox.py", 'if rec["state"] != "pending":\n            raise ValueError("the proposal is already %s" % rec["state"])\n'
+     '        res["problems"]', 'res["problems"]', "the slug check still refuses the second accept"),
+    ("memory_inbox.py", 'pos, typed = end, "relayed" if m.re is TAG_OPEN else typed', "pos = end",
+     "no scene has typed words after a program tag"),
+    ("memory_inbox.py", 'return ("relayed" if seen else "owner",)', 'return ("owner",)',
+     "no scene has a quote both in typed and in pasted text"),
+    ("safety_lint.py", "            text = rx.sub(MARK, text)", "            pass",
+     "no scene reads how a secret is masked inside a stored card"),
 ]
 
 
@@ -44,7 +63,7 @@ class Exam(unittest.TestCase):
     def test_real_inbox_passes_every_scene(self):
         rc, out = run_exam()
         self.assertEqual(rc, 0, out)
-        self.assertIn("passed: 13 of 13", out)
+        self.assertIn("passed: 14 of 14", out)
         self.assertNotIn("FAIL", out)
 
     def test_each_removed_protection_fails_its_scene(self):
@@ -61,6 +80,42 @@ class Exam(unittest.TestCase):
                 self.assertEqual(rc, 1, out)
                 self.assertRegex(out, r"FAIL \| %s " % scene)
 
+    def test_breaks_the_exam_does_not_see_are_counted_honestly(self):
+        for name, find, put, why in SURVIVORS:
+            with self.subTest(why), tempfile.TemporaryDirectory() as tmp:
+                for f in ("memory_inbox.py", "safety_lint.py"):
+                    shutil.copy(os.path.join(ROOT, f), tmp)
+                with open(os.path.join(tmp, name), encoding="utf-8") as fh:
+                    src = fh.read()
+                self.assertEqual(src.count(find), 1, "the break no longer matches the source")
+                with open(os.path.join(tmp, name), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(src.replace(find, put))
+                rc, out = run_exam("--inbox", os.path.join(tmp, "memory_inbox.py"))
+                self.assertEqual(rc, 0, "the exam now catches this break, move it to BREAKS:\n" + out)
+
+    def test_a_copy_without_its_own_safety_lint_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(ROOT, "memory_inbox.py"), tmp)
+            rc, out = run_exam("--inbox", os.path.join(tmp, "memory_inbox.py"))
+            self.assertEqual(rc, 2, out)
+            self.assertIn("safety_lint.py", out)
+
+    def test_a_second_copy_is_examined_with_its_own_rules(self):
+        sys.path.insert(0, ROOT)
+        import contextlib
+        import io
+        import memory_update_exam
+        with tempfile.TemporaryDirectory() as good, tempfile.TemporaryDirectory() as bad:
+            for tmp in (good, bad):
+                for f in ("memory_inbox.py", "safety_lint.py"):
+                    shutil.copy(os.path.join(ROOT, f), tmp)
+            with open(os.path.join(bad, "safety_lint.py"), "a", encoding="utf-8") as fh:
+                fh.write("\n\ndef scan(text):\n    return []\n")       # this copy sees no secret and no injection
+            with contextlib.redirect_stdout(io.StringIO()):
+                first = memory_update_exam.main(["--inbox", os.path.join(good, "memory_inbox.py")])
+                second = memory_update_exam.main(["--inbox", os.path.join(bad, "memory_inbox.py")])
+            self.assertEqual((first, second), (0, 1))
+
     def test_bad_call(self):
         self.assertEqual(run_exam("--inbox", os.path.join(ROOT, "no-such-file.py"))[0], 2)
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,6 +123,21 @@ class Exam(unittest.TestCase):
             with open(broken, "w", encoding="utf-8") as fh:
                 fh.write("this is not python (\n")
             self.assertEqual(run_exam("--inbox", broken)[0], 2)
+
+    def test_import_side_effects_of_the_copy_do_not_outlive_main(self):
+        sys.path.insert(0, ROOT)
+        import contextlib
+        import io
+        import memory_update_exam
+        with tempfile.TemporaryDirectory() as tmp:
+            for f in ("memory_inbox.py", "safety_lint.py"):
+                shutil.copy(os.path.join(ROOT, f), tmp)
+            with open(os.path.join(tmp, "memory_inbox.py"), "a", encoding="utf-8") as fh:
+                fh.write("\nos.environ['EXAM_LEAK'] = '1'\n")
+            env, path = dict(os.environ), list(sys.path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(memory_update_exam.main(["--inbox", os.path.join(tmp, "memory_inbox.py")]), 0)
+            self.assertEqual((dict(os.environ), sys.path), (env, path))
 
     def test_the_run_leaves_the_environment_alone(self):
         sys.path.insert(0, ROOT)
