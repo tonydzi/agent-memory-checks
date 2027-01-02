@@ -11,7 +11,9 @@ import sys
 import tempfile
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+# The tools lie one folder up; a checker that copies everything into one flat folder finds them next to the test.
+ROOT = HERE if os.path.isfile(os.path.join(HERE, "memory_update_exam.py")) else os.path.dirname(HERE)
 EXAM = os.path.join(ROOT, "memory_update_exam.py")
 
 # (file, text to find exactly once, replacement, a scene that must fail)
@@ -134,10 +136,21 @@ class Exam(unittest.TestCase):
                 shutil.copy(os.path.join(ROOT, f), tmp)
             with open(os.path.join(tmp, "memory_inbox.py"), "a", encoding="utf-8") as fh:
                 fh.write("\nos.environ['EXAM_LEAK'] = '1'\n")
-            env, path = dict(os.environ), list(sys.path)
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(memory_update_exam.main(["--inbox", os.path.join(tmp, "memory_inbox.py")]), 0)
-            self.assertEqual((dict(os.environ), sys.path), (env, path))
+                fh.write("open(os.path.join(os.environ['MEMORY_PROJECTS_ROOT'], 'written-at-import'), 'w').close()\n")
+            mine = os.path.join(tmp, "my-real-memory")
+            os.mkdir(mine)
+            before = os.environ.get("MEMORY_PROJECTS_ROOT")
+            os.environ["MEMORY_PROJECTS_ROOT"] = mine
+            try:
+                env, path = dict(os.environ), list(sys.path)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(memory_update_exam.main(["--inbox", os.path.join(tmp, "memory_inbox.py")]), 0)
+                self.assertEqual((dict(os.environ), sys.path), (env, path))
+                self.assertEqual(os.listdir(mine), [], "the import of the copy wrote into the caller's memory root")
+            finally:
+                os.environ.pop("MEMORY_PROJECTS_ROOT")
+                if before is not None:
+                    os.environ["MEMORY_PROJECTS_ROOT"] = before
 
     def test_the_run_leaves_the_environment_alone(self):
         sys.path.insert(0, ROOT)

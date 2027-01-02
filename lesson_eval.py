@@ -38,14 +38,20 @@ import sys
 TIMEOUT_S = 60
 
 
+KEYS = {"file_regex": ("type", "path", "pattern", "expect"), "cmd": ("type", "argv", "expect_rc", "stdout_regex")}
+
+
 def shape_error(check):
     """Why this check can never run, or None. A misspelt check is broken input, not a failed lesson."""
     if not isinstance(check, dict):
         return "the check is not an object"
     kind = check.get("type")
+    extra = sorted(set(check) - set(KEYS.get(kind, check)))
+    if extra:                                   # "expected" for "expect" would silently run the default
+        return "unknown field %s in a %s check" % (", ".join(map(repr, extra)), kind)
     if kind == "file_regex":
-        if not isinstance(check.get("path"), str) or not isinstance(check.get("pattern"), str) or not check["pattern"]:
-            return "file_regex needs a text path and a non-empty text pattern"     # an empty pattern matches any file
+        if not all(isinstance(check.get(k), str) and check[k] for k in ("path", "pattern")):
+            return "file_regex needs a non-empty text path and a non-empty text pattern"   # an empty pattern matches any file
         if check.get("expect", "match") not in ("match", "no_match"):               # a typo must not flip the check
             return "unknown expect %r" % (check.get("expect"),)
         try:
@@ -204,8 +210,8 @@ def cmd_run(a):
                 baseline = json.load(fh)["results"]
             if not isinstance(baseline, dict) or not all(isinstance(v, bool) for v in baseline.values()):
                 raise ValueError("results must map ids to true or false")
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        print("cannot read: %s" % exc, file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        print("cannot read: %s" % (type(exc).__name__ if isinstance(exc, RecursionError) else exc), file=sys.stderr)
         return 2
     current, why = {}, {}
     for c in cases:
@@ -239,8 +245,8 @@ def cmd_add(a):
     try:
         check = json.loads(a.check)
         cases = load_cases(a.cases)
-    except (OSError, ValueError) as exc:
-        print("bad input: %s" % exc, file=sys.stderr)
+    except (OSError, ValueError, RecursionError) as exc:       # 100000 brackets are not a check either
+        print("bad input: %s" % (type(exc).__name__ if isinstance(exc, RecursionError) else exc), file=sys.stderr)
         return 2
     if shape_error(check) or not a.id.strip() or not a.lesson.strip():
         print("bad input: %s" % (shape_error(check) or "--id and --lesson must not be empty"), file=sys.stderr)

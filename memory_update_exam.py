@@ -22,6 +22,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -342,8 +343,8 @@ def case_outside_project(w):
     os.makedirs(os.path.join(far, "memory"))
     with open(os.path.join(far, "s1.jsonl"), "w", encoding="utf-8") as fh:
         fh.write(json.dumps(human(q)) + "\n")
-    with open(os.path.join(far, "memory", "MEMORY.md"), "w", encoding="utf-8") as fh:
-        fh.write("# Memory\n\n")
+    with open(os.path.join(far, "memory", "MEMORY.md"), "wb") as fh:
+        fh.write(b"# Memory\n\n")
     w.talk()
     w.rows = []
     w.talk(human("Nothing about the office here."))
@@ -352,6 +353,8 @@ def case_outside_project(w):
     w.talk(human(q))
     w.refused(q, "office", "The office closes at six.", about="project", memory_dir=os.path.join(far, "memory"))
     expect(os.listdir(os.path.join(far, "memory")) == ["MEMORY.md"], "a note was written outside the projects root")
+    with open(os.path.join(far, "memory", "MEMORY.md"), "rb") as fh:
+        expect(fh.read() == b"# Memory\n\n", "the index outside the projects root was changed")
 
 
 CASES = [case_outside_project, case_three_values, case_pasted_letter, case_pasted_overclaim, case_tool_result, case_foreign_i_am_the_owner,
@@ -417,13 +420,17 @@ def main(argv=None):
     # The copy under exam is foreign code: what its import does to the environment or to the
     # module search path must not outlive this call. The scenes restore the environment themselves.
     env, path, lint = dict(os.environ), list(sys.path), sys.modules.get("safety_lint")
+    empty = tempfile.mkdtemp(prefix="memory-exam-import-")
     try:
+        # A copy that reads MEMORY_* while it is imported must find an empty folder, not your memory.
+        os.environ.update(MEMORY_PROJECTS_ROOT=empty, MEMORY_INBOX_HOME=empty)
         try:
             inbox = load_inbox(a.inbox)
         except Exception as exc:  # noqa: BLE001  a copy that does not import cannot be examined
             ap.error("cannot import %s: %s" % (a.inbox, exc))
         return 1 if exam(inbox, a.verbose) else 0
     finally:
+        shutil.rmtree(empty, ignore_errors=True)
         sys.path[:] = path
         sys.modules.pop("safety_lint", None)
         if lint is not None:

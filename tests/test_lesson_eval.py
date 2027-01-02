@@ -162,7 +162,8 @@ class Verdicts(Base):
                 self.assertEqual(self.run_()[0], 2)
 
     def test_a_check_that_can_never_run_is_broken_input(self):
-        for check in ({"type": "magic"}, self.check(expect="nomatch"), self.check(pattern="("),
+        for check in ({"type": "magic"}, self.check(expect="nomatch"), self.check(pattern="("), self.check(path=""),
+                      dict(self.check(), expected="no_match"), {"type": "cmd", "argv": ["x"], "cwd": "."},
                       {"type": "cmd", "argv": "python"}, {"type": "cmd", "argv": ["x"], "expect_rc": "0"}):
             with self.subTest(check):
                 self.write(self.cases, json.dumps({"id": "a", "check": check}) + "\n")
@@ -208,6 +209,12 @@ class Verdicts(Base):
         rc, out = self.run_()
         self.assertEqual(rc, 2, out[-300:])
         self.assertNotIn("Traceback", out)
+        os.remove(self.cases)
+        rc, out = quiet(["add", "--id", "deep", "--lesson", "y", "--check", "[" * 200000] + self.files)
+        self.assertEqual((rc, os.path.exists(self.cases)), (2, False), out[-300:])
+        self.add()
+        self.write(self.base, "[" * 200000)
+        self.assertEqual(self.run_()[0], 2)
 
     def test_report(self):
         self.add()
