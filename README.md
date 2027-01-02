@@ -1,6 +1,6 @@
 # agent-memory-checks
 
-Five small Python scripts that check the memory of a coding agent: who really said a fact, whether search can find it again, and where the agent forgot what you told it.
+Six small Python scripts that check the memory of a coding agent: who really said a fact, whether search can find it again, and where the agent forgot what you told it.
 
 **Who it's for:** people who let Claude Code keep notes in `~/.claude/projects/*/memory/` and want to trust those notes. `recall_eval.py` works with any folder of Markdown notes and any search command.
 **What you get:** a proposal queue with a source check, a background reader that only proposes, an exam for note search, a list of moments when memory failed, and a secret and injection check. Standard library only, no server.
@@ -11,6 +11,7 @@ Five small Python scripts that check the memory of a coding agent: who really sa
 | `memory_reflect.py` | What in yesterday's talk is worth keeping? | [docs/memory-reflect.md](docs/memory-reflect.md) |
 | `recall_eval.py` | Does my search still find facts that are written in my notes? | [docs/recall-eval.md](docs/recall-eval.md) |
 | `memory_gap_scan.py` | When did I have to say "we already discussed this"? | [docs/memory-gap-scan.md](docs/memory-gap-scan.md) |
+| `lesson_eval.py` | Is the fix for an old mistake still in place? | [docs/lesson-eval.md](docs/lesson-eval.md) |
 | `safety_lint.py` | Is there a key or an injected instruction in this note? | [docs/safety-lint.md](docs/safety-lint.md) |
 
 ## Quick start
@@ -65,6 +66,7 @@ Delete the cloned folder, `~/.claude/memory-inbox` and `~/.claude/memory-reflect
 - **Use in real work.** These are shorter versions of our internal scripts, rewritten for this repo. The internal inbox and the background reader are built but not switched on. Nobody has used this version for weeks.
 - **Quality of a real model** in `memory_reflect.py`. The tests use a fake model. How many good notes a real one proposes was not measured.
 - **Second opinion.** Models from OpenAI, Google, DeepSeek and Alibaba read the first version of the inbox, the reader and the safety check. Three of four voted against publishing, Alibaba's voted for. We reproduced their findings as tests and fixed them. OpenAI's model then read everything again, voted against and listed more cases, among them ways to pass a quoted text off as typed. The exam and the gap scan were read by models from OpenAI, Alibaba, xAI and Moonshot, only the last one voted for. All reproduced cases are fixed, except the short race described in [docs/memory-inbox.md](docs/memory-inbox.md). Nobody outside has reviewed the version after these fixes, so assume that more ways exist and read the quote before you accept.
+- **`lesson_eval.py`** was added on 2027-01-02 and has not been read by a second model yet. Its tests catch 15 of 15 deliberate breaks of the code.
 - **Windows and Linux** are covered only by the automatic tests of this repo, not by daily use.
 - **The log format.** The rule "a person typed this" follows what we saw in Claude Code logs in December 2026. It is not documented and may change.
 
