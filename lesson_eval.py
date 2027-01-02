@@ -46,7 +46,9 @@ def shape_error(check):
     if not isinstance(check, dict):
         return "the check is not an object"
     kind = check.get("type")
-    extra = sorted(set(check) - set(KEYS.get(kind, check)))
+    if not isinstance(kind, str) or kind not in KEYS:       # a list as the type must not reach the lookup below
+        return "unknown check type %r, use file_regex or cmd" % (kind,)
+    extra = sorted(set(check) - set(KEYS[kind]))
     if extra:                                   # "expected" for "expect" would silently run the default
         return "unknown field %s in a %s check" % (", ".join(map(repr, extra)), kind)
     if kind == "file_regex":
@@ -75,15 +77,17 @@ def shape_error(check):
 
 
 def load_cases(path):
-    """Cases from a JSON-lines file, [] when there is no file.
+    """Cases from a JSON-lines file, [] when there is no file. A file that cannot be opened raises OSError.
 
     A broken line raises ValueError with its number. Skipping it quietly would make a lesson
     disappear from the run, which is the very failure this tool exists to catch.
     """
     cases = []
-    if not os.path.exists(path):
+    try:
+        fh = open(path, encoding="utf-8-sig")
+    except FileNotFoundError:       # only "there is no file" is an empty list; a closed folder is an error
         return cases
-    with open(path, encoding="utf-8-sig") as fh:
+    with fh:
         for n, line in enumerate(fh, 1):
             if not line.strip():
                 continue

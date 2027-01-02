@@ -162,7 +162,7 @@ class Verdicts(Base):
                 self.assertEqual(self.run_()[0], 2)
 
     def test_a_check_that_can_never_run_is_broken_input(self):
-        for check in ({"type": "magic"}, self.check(expect="nomatch"), self.check(pattern="("), self.check(path=""),
+        for check in ({"type": "magic"}, {"type": []}, {"type": {}, "path": "x"}, self.check(expect="nomatch"), self.check(pattern="("), self.check(path=""),
                       dict(self.check(), expected="no_match"), {"type": "cmd", "argv": ["x"], "cwd": "."},
                       {"type": "cmd", "argv": "python"}, {"type": "cmd", "argv": ["x"], "expect_rc": "0"}):
             with self.subTest(check):
@@ -199,6 +199,19 @@ class Verdicts(Base):
         os.mkdir(folder)
         self.assertEqual(quiet(["run", "--baseline", self.base, "--report", folder] + self.files)[0], 2)
         self.assertFalse([n for n in os.listdir(os.path.dirname(self.note)) if ".tmp-" in n])
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs a folder that can be closed")
+    def test_a_cases_file_in_a_closed_folder_is_an_error_not_an_empty_list(self):
+        self.add()
+        folder = os.path.dirname(self.cases)
+        os.chmod(folder, 0)
+        try:
+            rc, out = self.run_()
+            rc_add = quiet(["add", "--id", "z", "--lesson", "y", "--check", json.dumps({"type": "cmd", "argv": ["{py}", "-c", "pass"]})] + self.files)[0]
+        finally:
+            os.chmod(folder, 0o700)
+        self.assertEqual((rc, rc_add), (2, 2), out)
+        self.assertNotIn("cases: 0", out)
 
     def test_text_that_is_not_utf8_never_reaches_the_file(self):
         rc, out = quiet(["add", "--id", "a\udcff", "--lesson", "y", "--check", json.dumps(self.check())] + self.files)
